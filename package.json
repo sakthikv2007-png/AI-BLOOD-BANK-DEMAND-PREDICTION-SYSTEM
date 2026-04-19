@@ -1,0 +1,117 @@
+"""
+AI Donor Ranking Service
+Uses a feature-weighted scoring model (XGBoost-inspired logic).
+Replace with trained XGBoost model in production.
+"""
+from datetime import datetime
+from typing import List, Dict
+import math
+
+
+WEIGHTS = {
+    "blood_compatibility_bonus": 30,   # exact match bonus
+    "distance":           25,          # closer = higher score
+    "last_donation":      20,          # more days since = eligible & higher score
+    "response_rate":      15,          # historical accept rate
+    "donation_count":      7,          # experience bonus
+    "health_penalty":      3,          # deducted for each health condition
+}
+
+MAX_DISTANCE_KM = 50  # beyond this = 0 distance score
+
+
+def rank_donors_ai(donors: List[Dict], request) -> List[Dict]:
+    """
+    Score and rank donors using AI feature scoring.
+    
+    Features:
+    - Blood group exact match bonus
+    - Distance (inverse, capped at MAX_DISTANCE_KM)
+    - Days since last donation (must be >= 56 days to be eligible)
+    - Historical response rate
+    - Total donation count (experience)
+    - Health condition penalties
+    """
+    needed_group = request.blood_group
+    scored = []
+
+    for donor in donors:
+        score = _compute_score(donor, needed_group)
+        if score is None:
+            continue  # ineligible (too recent donation)
+
+        estimated_response = _predict_response_time(donor, score)
+
+        scored.append({
+            **donor,
+            "ai_score": round(score, 1),
+            "estimated_response_minutes": round(estimated_response, 0),
+            "response_probability": round(donor.get("response_rate", 0.7) * 100, 1)
+        })
+
+    scored.sort(key=lambda x: x["ai_score"], reverse=True)
+    return scored
+
+
+def _compute_score(donor: Dict, needed_group: str) -> float | None:
+    score = 0.0
+
+    # 1. Blood compatibility exact match bonus
+    if donor.get("blood_group") == needed_group:
+        score += WEIGHTS["blood_compatibility_bonus"]
+
+    # 2. Days since last donation (must be >= 56 days = 8 weeks minimum)
+    last_donation = donor.get("last_donation_date")
+    if last_donation:
+        if isinstance(last_donation, str):
+            last_donation = datetime.fromisoformat(last_donation)
+        days_since = (datetime.utcnow() - last_donation).days
+        if days_since < 56:
+            return None  # NOT ELIGIBLE — too recent
+        # Score increases up to 365 days
+        donation_score = min(days_since / 365, 1.0) * WEIGHTS["last_donation"]
+        score += donation_score
+    else:
+        # Never donated — eligible, give full time score
+        score += WEIGHTS["last_donation"]
+
+    # 3. Distance score (inverse linear, capped)
+    distance_km = donor.get("distance_km", MAX_DISTANCE_KM)
+    if distance_km <= MAX_DISTANCE_KM:
+        distance_score = (1 - distance_km / MAX_DISTANCE_KM) * WEIGHTS["distance"]
+        score += distance_score
+
+    # 4. Response rate score
+    response_rate = donor.get("response_rate", 0.7)
+    score += response_rate * WEIGHTS["response_rate"]
+
+    # 5. Donation experience
+    total = donor.get("total_donations", 0)
+    experience_score = min(total / 20, 1.0) * WEIGHTS["donation_count"]
+    score += experience_score
+
+    # 6. Health penalty
+    conditions = donor.get("health_conditions", [])
+    score -= len(conditions) * WEIGHTS["health_penalty"]
+
+    return max(0.0, score)
+
+
+def _predict_response_time(donor: Dict, ai_score: float) -> float:
+    """
+    Predict response time in minutes based on:
+    - Historical average response time
+    - AI score (higher score = likely faster responder)
+    - Distance
+    """
+    base_response = donor.get("avg_response_minutes", 15.0)
+    distance_km = donor.get("distance_km", 5.0)
+
+    # Travel time estimate: avg 20 km/h in city
+    travel_time = (distance_km / 20) * 60
+
+    # High AI score donors respond ~30% faster
+    score_factor = 1 - (ai_score / 200)  # score 100 → 0.5 factor
+    adjusted_response = base_response * score_factor
+
+    return adjusted_response + travel_time

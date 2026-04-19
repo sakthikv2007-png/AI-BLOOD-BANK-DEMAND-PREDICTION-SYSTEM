@@ -1,0 +1,55 @@
+"""
+Maps Service: Distance calculation using Google Maps API or Haversine fallback.
+"""
+import math
+from app.config.database import settings
+
+
+def calculate_distance(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """
+    Calculate distance between two coordinates.
+    Uses Google Maps API if key is set, else Haversine formula.
+    Returns distance in km.
+    """
+    if settings.GOOGLE_MAPS_API_KEY and settings.GOOGLE_MAPS_API_KEY != "your_google_maps_api_key":
+        return _google_maps_distance(lat1, lon1, lat2, lon2)
+    return _haversine(lat1, lon1, lat2, lon2)
+
+
+def _haversine(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Calculate great-circle distance (straight line) in km."""
+    R = 6371  # Earth radius in km
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    dphi = math.radians(lat2 - lat1)
+    dlambda = math.radians(lon2 - lon1)
+
+    a = math.sin(dphi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2) ** 2
+    c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+    return round(R * c, 2)
+
+
+def _google_maps_distance(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Get driving distance via Google Maps Distance Matrix API."""
+    try:
+        import googlemaps
+        gmaps = googlemaps.Client(key=settings.GOOGLE_MAPS_API_KEY)
+        result = gmaps.distance_matrix(
+            origins=[(lat1, lon1)],
+            destinations=[(lat2, lon2)],
+            mode="driving"
+        )
+        element = result["rows"][0]["elements"][0]
+        if element["status"] == "OK":
+            distance_m = element["distance"]["value"]
+            return round(distance_m / 1000, 2)
+    except Exception as e:
+        print(f"Google Maps API error: {e}. Falling back to Haversine.")
+    return _haversine(lat1, lon1, lat2, lon2)
+
+
+def get_maps_url(hospital_lat: float, hospital_lon: float, donor_lat: float, donor_lon: float) -> str:
+    """Generate Google Maps navigation URL."""
+    return (
+        f"https://www.google.com/maps/dir/{donor_lat},{donor_lon}/"
+        f"{hospital_lat},{hospital_lon}"
+    )

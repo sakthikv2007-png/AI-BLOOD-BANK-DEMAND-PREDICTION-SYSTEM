@@ -1,0 +1,49 @@
+"""
+WhatsApp Alert Service using Twilio API.
+Docs: https://www.twilio.com/docs/whatsapp/quickstart/python
+"""
+from app.config.database import settings
+
+
+async def send_whatsapp_alert(phone: str, message: str) -> dict:
+    """
+    Send a WhatsApp message via Twilio.
+    
+    Setup:
+    1. Create Twilio account: https://www.twilio.com/
+    2. Enable WhatsApp Sandbox or Business API
+    3. Set TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_WHATSAPP_FROM in .env
+    
+    Returns dict with status and message SID.
+    """
+    if not settings.TWILIO_ACCOUNT_SID or settings.TWILIO_ACCOUNT_SID == "your_account_sid":
+        print(f"[MOCK WhatsApp] → {phone}: {message[:80]}...")
+        return {"status": "mock_sent", "sid": "MOCK_SID_" + phone[-4:]}
+
+    try:
+        from twilio.rest import Client
+        client = Client(settings.TWILIO_ACCOUNT_SID, settings.TWILIO_AUTH_TOKEN)
+
+        to_number = f"whatsapp:{phone}" if not phone.startswith("whatsapp:") else phone
+
+        msg = client.messages.create(
+            body=message,
+            from_=settings.TWILIO_WHATSAPP_FROM,
+            to=to_number
+        )
+        return {"status": "sent", "sid": msg.sid}
+
+    except Exception as e:
+        print(f"[WhatsApp Error] Failed to send to {phone}: {e}")
+        return {"status": "failed", "error": str(e)}
+
+
+async def send_bulk_alerts(donors: list, message_builder) -> list:
+    """Send alerts to multiple donors concurrently."""
+    import asyncio
+    tasks = []
+    for donor in donors:
+        message = message_builder(donor)
+        tasks.append(send_whatsapp_alert(donor["phone"], message))
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    return results
